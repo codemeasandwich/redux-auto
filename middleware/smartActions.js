@@ -2,6 +2,8 @@
 const ValidateDatetime = /^\d\d\d\d-(0?[1-9]|1[0-2])-(0?[1-9]|[12][0-9]|3[01])T(00|[0-9]|1[0-9]|2[0-3]):([0-9]|[0-5][0-9]):([0-9]|[0-5][0-9]).([0-9][0-9][0-9])Z$/
 
 function eachRecursive(obj){
+    if (obj === null || typeof obj !== "object") return obj
+    if (Array.isArray(obj)) return obj.map(eachRecursive)
     const updatedObj = {}
     for (const k in obj){
       if(Array.isArray(obj[k]))
@@ -16,43 +18,40 @@ function eachRecursive(obj){
     return updatedObj
 }
 
-export default function (response){
+function readBody(response) {
+  if (typeof response.text === "function") {
+    return Promise.resolve().then(() => response.text()).then(text => {
+      if (!text.trim()) return text
+      const headers = response.headers
+      const type = headers && typeof headers.get === "function" && headers.get("content-type")
+      if (/[/+]json\b/i.test(type) || /^\s*[\[{]/.test(text)) return JSON.parse(text)
+      return text
+    })
+  }
 
-  // skip if there's no to "json" function
-  if (!response || !response.json) return false;
+  // Some fetch adapters only implement json() and throw synchronously.
+  try {
+    return Promise.resolve(response.json())
+  } catch (error) {
+    return Promise.resolve(response)
+  }
+}
 
-  return new Promise(function (resolve, reject) {
+export default function (response) {
+  if (!response || (typeof response.text !== "function" && typeof response.json !== "function")) {
+    return false
+  }
 
-    // IF you try to return the result.json and Throw inside it
-    // You will get "Unhandled promise rejection"
-   try{
-
-    response.json().then( jsonresult => {
-        if(jsonresult.errors){
-            reject( jsonresult.errors.length === 1 ? jsonresult.errors[0] : jsonresult.errors )
-              //reject( new Error(jsonresult.errors.map(error => error.message).join()))
-         }  else if (jsonresult.errorMessage && jsonresult.errorType) {
-          reject(jsonresult)
-        }else {
-           if(1 === Object.keys(jsonresult).length && "object" === typeof jsonresult.data)
-              resolve( jsonresult.data )
-           else if(response && response.hasOwnProperty("ok") && ! response.ok){
-             reject( response );
-           } else {
-              resolve( eachRecursive(jsonresult) )
-            }
-         } // END else
-      }) // END response.json()
-      //.catch( e=>   resolve( response ) )
-       } catch(e){
-         // this is the ONLY error that can be found
-        // SyntaxError: Unexpected token < in JSON at position 0
-        //if(e instanceof SyntaxError){
-          resolve( response )
-      //  }else {
-      //    throw e;
-      //  }
-      }
-    //  .catch((err)=>resolve(response))
-  })// END Promise
+  return readBody(response).then(result => {
+    if (result === response) return response
+    if (result && result.errors) {
+      throw result.errors.length === 1 ? result.errors[0] : result.errors
+    }
+    if (result && result.errorMessage && result.errorType) throw result
+    if (response.ok === false) throw response
+    if (result && Object.keys(result).length === 1 && typeof result.data === "object") {
+      return result.data
+    }
+    return eachRecursive(result)
+  })
 }
